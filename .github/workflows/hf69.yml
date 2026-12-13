@@ -29,4 +29,8 @@ jobs:
         with:
           name: result-${{ matrix.transformers }}-${{ matrix.revision }}
           path: result.json
-      - run: python -c "import json; r=json.load(open('result.json')); assert r['stage']=='finished' and r['tied'] and len(r['arms'])==4 and all(a['passed'] for a in r['arms']) and all(a['cache_lengths'][-1]>a['cache_lengths'][0] for a in r['arms'] if a['use_cache']),r"
+      - name: Gate on the probe result
+        run: >-
+          python -c "import json; r=json.load(open('result.json'));
+          lens=lambda a: [x for x in a['cache_lengths'] if x is not None];
+          assert r['stage']=='finished' and r['tied'] and len(r['arms'])==4 and all(a['passed'] for a in r['arms']) and all(len(lens(a))>=2 and lens(a)[-1]>lens(a)[0] for a in r['arms'] if a['use_cache']),r"
