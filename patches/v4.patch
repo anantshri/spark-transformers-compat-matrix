@@ -1,0 +1,124 @@
+--- a/modeling_spark.py
++++ b/modeling_spark.py
+@@ -1,3 +1,4 @@
++import inspect
+ import math
+ 
+ import torch
+@@ -22,6 +23,34 @@
+ 
+ _CONFIG_FOR_DOC = "Spark2_5Config"
+ 
++# The mask helpers changed signature twice across the transformers 4.57 -> 5.x
++# line: `input_embeds` was renamed to `inputs_embeds` (and `cache_position`
++# dropped) by the 5.15 generation, and `past_key_values` was later renamed to
++# a single `cache` argument (5.24 generation). Inspect whichever API this
++# transformers build ships and adapt the kwarg names to the ones it declares
++# (verified on 4.57.1, 5.0.0, 5.15.0 and 5.24.1).
++_CAUSAL_MASK_PARAMS = inspect.signature(create_causal_mask).parameters
++_SLIDING_MASK_PARAMS = inspect.signature(create_sliding_window_causal_mask).parameters
++
++
++def _mask_kwargs(params, config, input_embeds, attention_mask, cache_position, past_key_values, position_ids):
++    kwargs = {
++        "config": config,
++        "attention_mask": attention_mask,
++        "position_ids": position_ids,
++    }
++    if "inputs_embeds" in params:
++        kwargs["inputs_embeds"] = input_embeds
++    else:
++        kwargs["input_embeds"] = input_embeds
++    if "cache" in params:
++        kwargs["cache"] = past_key_values
++    else:
++        kwargs["past_key_values"] = past_key_values
++    if "cache_position" in params:
++        kwargs["cache_position"] = cache_position
++    return kwargs
++
+ def rotate_half(x):
+     x1 = x[..., : x.shape[-1] // 2]
+     x2 = x[..., x.shape[-1] // 2 :]
+@@ -274,12 +303,17 @@
+     def _init_weights(self, module):
+         std = self.config.initializer_range
+         if isinstance(module, nn.Linear):
+-            module.weight.data.normal_(mean=0.0, std=std)
+-            if module.bias is not None:
++            # transformers >= 5.0 re-runs `_init_weights` after loading; honor the
++            # loader's per-tensor `_is_hf_initialized` marker so loaded weights are
++            # not re-randomized (silent corruption, notably on 5.0.x).
++            if not getattr(module.weight, "_is_hf_initialized", False):
++                module.weight.data.normal_(mean=0.0, std=std)
++            if module.bias is not None and not getattr(module.bias, "_is_hf_initialized", False):
+                 module.bias.data.zero_()
+         elif isinstance(module, nn.Embedding):
+-            module.weight.data.normal_(mean=0.0, std=std)
+-            if module.padding_idx is not None:
++            if not getattr(module.weight, "_is_hf_initialized", False):
++                module.weight.data.normal_(mean=0.0, std=std)
++            if module.padding_idx is not None and not getattr(module.weight, "_is_hf_initialized", False):
+                 module.weight.data[module.padding_idx].zero_()
+ 
+ 
+@@ -344,19 +378,21 @@
+             position_ids = cache_position.unsqueeze(0)
+ 
+         if not isinstance(attention_mask, dict):
+-            mask_kwargs = {
+-                "config": self.config,
+-                "input_embeds": inputs_embeds,
+-                "attention_mask": attention_mask,
+-                "cache_position": cache_position,
+-                "past_key_values": past_key_values,
+-                "position_ids": position_ids,
+-            }
+             causal_mask_mapping = {
+-                "full_attention": create_causal_mask(**mask_kwargs),
++                "full_attention": create_causal_mask(
++                    **_mask_kwargs(
++                        _CAUSAL_MASK_PARAMS, self.config, inputs_embeds, attention_mask,
++                        cache_position, past_key_values, position_ids,
++                    )
++                ),
+             }
+             if self.has_sliding_layers:
+-                causal_mask_mapping["sliding_attention"] = create_sliding_window_causal_mask(**mask_kwargs)
++                causal_mask_mapping["sliding_attention"] = create_sliding_window_causal_mask(
++                    **_mask_kwargs(
++                        _SLIDING_MASK_PARAMS, self.config, inputs_embeds, attention_mask,
++                        cache_position, past_key_values, position_ids,
++                    )
++                )
+         else:
+             causal_mask_mapping = attention_mask
+ 
+@@ -405,7 +441,7 @@
+         )
+ 
+ class Spark2_5ForCausalLM(Spark2_5PreTrainedModel, GenerationMixin):
+-    _tied_weights_keys = ["lm_head.weight"]  # noqa: RUF012
++    _tied_weights_keys = {"lm_head.weight": "model.embedding.weight"}  # transformers >=5: dict form {target: source}
+ 
+     def __init__(self, config):
+         super().__init__(config)
+@@ -439,6 +475,7 @@
+         attention_mask: torch.Tensor | None = None,
+         position_ids: torch.LongTensor | None = None,
+         past_key_values: Cache | list[torch.FloatTensor] | None = None,
++        cache: Cache | None = None,
+         inputs_embeds: torch.FloatTensor | None = None,
+         labels: torch.LongTensor | None = None,
+         use_cache: bool | None = None,
+@@ -447,6 +484,10 @@
+         token_type_ids: torch.LongTensor | None = None,
+         **kwargs: Unpack[TransformersKwargs],
+     ) -> CausalLMOutputWithPast:
++        # transformers >=5.24 passes the KV cache under `cache`; bind it so decode
++        # steps keep their history.
++        if cache is not None:
++            past_key_values = cache
+         outputs: BaseModelOutputWithPast = self.model(
+             input_ids=input_ids,
+             attention_mask=attention_mask,

@@ -1,0 +1,7 @@
+venv-*/
+repo-*/
+fixture/
+work/
+cell-details.txt
+matrix-summary.md
+__pycache__/
