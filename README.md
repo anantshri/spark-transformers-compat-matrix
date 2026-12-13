@@ -5,47 +5,20 @@ Reproducible four-version verification matrix for the community PR
 (`modeling_spark.py`: model-construction + silent generation-corruption fixes
 for transformers >= 5.0, with the 4.57.x path retained).
 
-Every push to `main` runs the matrix on free GitHub-hosted CPU runners —
-**Actions tab → the run → Summary** shows the full table; per-cell details
-are in the run log and the `matrix-details` artifact.
+Every push to `main` runs the maintainer's own CI shape
+(`.github/workflows/hf69.yml`, identical to
+[FenjuFu's `hf69.yml`](https://github.com/FenjuFu/Spark-X2.5/blob/test/hf-69-compatibility/.github/workflows/hf69.yml)
+on `Spark-X2.5`, with only the trigger branch and the pinned revision
+adapted): **4 jobs** (transformers 4.57.1 / 5.0.0 / 5.15.0 / 5.24.1), each
+downloading the real Spark-X2.6-4B tree **at the pushed PR revision**
+(`5897faec` — includes the patched `modeling_spark.py`), running two
+greedy prompts with cache on and off (`enable_thinking=False`), and gating
+on: all 4 arms produce the expected answer, the tie is real (`data_ptr`),
+and cache lengths advance. **Actions tab → run → Summary**; `result.json`
+artifacts per job.
 
-## What is tested
-
-16 cells = 4 transformers versions (4.57.1 / 5.0.0 / 5.15.0 / 5.24.1) ×
-4 file variants, all fetched from the model repo at pinned revisions:
-
-| variant | source |
-|---|---|
-| `pristine` | vendor file @ `64ca8f2a` (the PR's base) |
-| `v2` | first push @ `9acd2160` (5.24-only mask kwargs) |
-| `prev` | signature-dispatch head @ `b2072c5f` |
-| `patched` | pristine + [`patches/v4.patch`](patches/v4.patch) (current proposal) |
-
-Per cell (`harness/test_cell.py`): load → **checkpoint-tensor audit** (every
-on-disk tensor must equal the post-load value — catches transformers 5.0.x
-re-running `_init_weights` after loading, which silently re-randomized the
-embedding and all attention/MLP projections) → tie via `data_ptr` →
-fwd+bwd finite → greedy generate with cache-on == cache-off (a dropped KV
-cache diverges) → cache-length advance → fresh-`from_config` init sanity.
-
-## Expected results
-
-| transformers | pristine | v2 | prev | patched |
-|---|---|---|---|---|
-| 4.57.1 | OK | mask TypeError | OK | OK |
-| 5.0.0 | load fails | **audit fails: 25/34 tensors re-randomized** | audit fails | OK |
-| 5.15.0 | load fails | mask TypeError | OK | OK |
-| 5.24.1 | load fails | OK | OK | OK |
-
-## Run locally
-
-```bash
-bash harness/run_matrix_ci.sh          # needs python3, curl, patch; CPU only
-```
-
-`SPARK_V3_WORK`-style scratch dirs are not needed; everything is fetched
-from the model repo at pinned revisions and built in place.
-
-`harness/probe_500.py <repo-dir> <out-dir> <tag>` dumps prefill logits +
-a `create_causal_mask` probe per version (the evidence used to separate the
-mask layer from the weight-loading layer during diagnosis).
+`harness/` + `patches/v4.patch` are the complementary diagnosis kit: a
+16-cell variant matrix over pristine / v2 (`9acd2160`) / prev head
+(`b2072c5f`) / patched (this PR) on a tiny fixture checkpoint, including
+the checkpoint-tensor audit that found the 5.0.x post-load re-randomization
+(`test_cell.py`), and `probe_500.py` for mask/logits probes.

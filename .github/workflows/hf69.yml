@@ -1,0 +1,32 @@
+name: Spark HF PR 69 compatibility
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        transformers: ['4.57.1', '5.0.0', '5.15.0', '5.24.1']
+        revision: ['5897faec48501b039caa1aee3e12e972ac376419']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-cache-dir 'transformers==${{ matrix.transformers }}' accelerate
+      - run: python probe.py ${{ matrix.revision }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: result-${{ matrix.transformers }}-${{ matrix.revision }}
+          path: result.json
+      - run: python -c "import json; r=json.load(open('result.json')); assert r['stage']=='finished' and r['tied'] and len(r['arms'])==4 and all(a['passed'] for a in r['arms']) and all(a['cache_lengths'][-1]>a['cache_lengths'][0] for a in r['arms'] if a['use_cache']),r"
